@@ -100,8 +100,34 @@ def instructions(shard, i, start):
     return texts, timestamps
 
 
+def target_span(shard, i, texts):
+    """The instructions [a, b) of the called function itself, without the harness around the call.
+
+    The window runs from the trigger-high store in `entry` to the trigger-low store after the call returns, so it
+    also holds the call's argument setup, the `bl` and the trigger-low code. The function returns to the address
+    right after that `bl` (a 4-byte instruction): b is the last instruction at such a return address, and a follows
+    the last `bl` at that address minus 4 before it. a is the function's first instruction, b the first one after its
+    return, so timestamps[b] is where the return (including the branch back) ends. None if there is no such call,
+    e.g. for a function declared always_inline, whose code the compiler merged into the harness."""
+    lo = shard["instr_offsets"][i]
+    hi = shard["instr_offsets"][i + 1]
+    addresses = shard["instr_blob_off"][lo:hi].astype(np.int64).tolist()
+
+    for b in range(len(texts) - 1, 0, -1):
+        call = addresses[b] - 4
+        if any(addresses[j] == call and texts[j].startswith("bl ") for j in range(b)):
+            a = max(j for j in range(b) if addresses[j] == call and texts[j].startswith("bl ")) + 1
+            if texts[b - 1].startswith(("pop", "bx")):
+                return a, b
+            break
+    return None  # no call in the window: the compiler inlined the function into the harness
+
+
 def rows(root, records):
-    """One row per function: the mean and standard deviation over its repetitions in volts, cropped to the function."""
+    """One row per function: the mean and standard deviation over its repetitions in volts, cropped to the function.
+
+    An annotated capture is cropped to the called function itself, from its first instruction to the end of its
+    return (target_span), leaving out the call setup and the trigger code of the harness."""
     channel = root.attrs["scope"]["channels"][0]
     adc_min = root.attrs["adc_mincount"]
     adc_max = root.attrs["adc_maxcount"]
@@ -118,6 +144,19 @@ def rows(root, records):
         for i in range(len(ends)):
             lo = int(offsets[i]) + start
             hi = int(offsets[i]) + int(ends[i])
+
+            texts = timestamps = None
+            if "instr_offsets" in shard:
+                texts, timestamps = instructions(shard, i, start)
+                span = target_span(shard, i, texts)
+                if span is None:
+                    print(f"[!] skipping function {s * root.attrs['shard_size'] + i + 1}: no call to it "
+                          f"in the window (inlined into the harness)")
+                    continue
+                a, b = span
+                lo, hi = int(offsets[i]) + start + timestamps[a], int(offsets[i]) + start + timestamps[b]
+                texts = texts[a:b]
+                timestamps = [t - timestamps[a] for t in timestamps[a:b]]
 
             mean = shard["traces"][lo:hi].astype(np.float64)
             std = shard["traces_std"][lo:hi].astype(np.float64)
@@ -143,8 +182,8 @@ def rows(root, records):
                 "num_samples": len(trace),
             }
 
-            if "instr_offsets" in shard:
-                row["instructions"], row["timestamps"] = instructions(shard, i, start)
+            if texts is not None:
+                row["instructions"], row["timestamps"] = texts, timestamps
                 row["cycles"] = int(shard["func_pulse_cycles"][i])
 
             yield row
@@ -153,6 +192,8 @@ def rows(root, records):
 def build(src, jsonl):
     root = zarr.open_group(src, mode="r")
     records = functions(jsonl)
+    if "instr_offsets" not in root["shard_00"]:
+        raise click.ClickException("the capture is not annotated: run func_annotate on it first")
 
     return Dataset.from_generator(
         lambda: rows(root, records),
