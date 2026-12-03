@@ -123,11 +123,12 @@ def target_span(shard, i, texts):
     return None  # no call in the window: the compiler inlined the function into the harness
 
 
-def rows(root, records):
+def rows(src, records, shards):
     """One row per function: the mean and standard deviation over its repetitions in volts, cropped to the function.
 
     An annotated capture is cropped to the called function itself, from its first instruction to the end of its
     return (target_span), leaving out the call setup and the trigger code of the harness."""
+    root = zarr.open_group(src, mode="r")
     channel = root.attrs["scope"]["channels"][0]
     adc_min = root.attrs["adc_mincount"]
     adc_max = root.attrs["adc_maxcount"]
@@ -136,7 +137,7 @@ def rows(root, records):
     # The capture aligns every function's trace so that it starts at the same sample.
     start = round(root.attrs["alignment"]["rise_sample"])
 
-    for s in range(root.attrs["num_shards"]):
+    for s in shards:
         shard = root[f"shard_{s:02d}"]
         offsets = shard["func_offsets"][:]
         ends = shard["func_exit_sample"][:]
@@ -189,14 +190,16 @@ def rows(root, records):
             yield row
 
 
-def build(src, jsonl):
+def build(src, jsonl, num_proc=None):
     root = zarr.open_group(src, mode="r")
     records = functions(jsonl)
     if "instr_offsets" not in root["shard_00"]:
         raise click.ClickException("the capture is not annotated: run func_annotate on it first")
 
     return Dataset.from_generator(
-        lambda: rows(root, records),
+        rows,
+        gen_kwargs={"src": src, "records": tuple(records), "shards": list(range(root.attrs["num_shards"]))},
+        num_proc=num_proc,
         fingerprint=uuid.uuid4().hex,  # never reuse a cached build of an earlier capture
         info=DatasetInfo(description=json.dumps(dict(root.attrs))),
     )
@@ -207,11 +210,12 @@ def build(src, jsonl):
 @click.argument("dst")
 @click.option("--functions", required=True, type=click.Path(exists=True, dir_okay=False),
               help='The captured functions, one {"digest", "project", "path", "name", "sample", "instructions"} per line in id order.')
+@click.option("--num-proc", type=int, default=None, help="Processes building the rows in parallel, one capture shard each.")
 @click.option("--validation", default=0.1, show_default=True, help="Validation projects: <1 a fraction, >=1 a count.")
 @click.option("--test", default=0.1, show_default=True, help="Test projects: <1 a fraction, >=1 a count.")
 @click.option("--seed", default=42, show_default=True, help="Seed of the projects' shuffle.")
-def main(src, dst, functions, validation, test, seed):
-    dataset = build(src, functions)
+def main(src, dst, functions, num_proc, validation, test, seed):
+    dataset = build(src, functions, num_proc)
     splits = split(dataset, validation, test, seed)
     splits.save_to_disk(dst, num_shards={name: 1 for name, rows in splits.items() if len(rows) == 0} or None)
 
