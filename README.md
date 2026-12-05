@@ -24,3 +24,9 @@ annotated instructions:
     zapdos-plot my-dataset/ bcm_usb_endpoint_dir_out  # by name (or digest)
     zapdos-plot my-dataset/ 12 --std --instructions -o func_12.png
     zapdos-plot my-dataset/ 12 --instructions --range 1000:5000  # only samples 1000 to 4999
+
+Cap how often one instruction sequence appears among the chunks of a zapdos-split dataset, keeping a seeded random sample
+of the copies, or only print how many chunks each cap would keep:
+
+    zapdos-deduplicate my-dataset-split/ my-dataset-dedup/ --max-count 10
+    zapdos-deduplicate my-dataset-split/ --stats-only --stats stats.json
