@@ -8,6 +8,7 @@ yielding) records:
 
 Nothing here knows how a capture is stored (that is capture.py) or about splits and deduplication (dataset.py).
 """
+
 import bisect
 import json
 import re
@@ -56,6 +57,7 @@ def read_records(capture_paths):
         capture = Capture(path)
         if not capture.annotated:
             raise click.ClickException(f"{path} is not annotated: run func_annotate on it first")
+
         lines = read_jsonl(path / RECORDS)
         if len(lines) != len(capture):
             raise click.ClickException(f"{path} holds {len(capture)} functions but its {RECORDS} {len(lines)}")
@@ -77,6 +79,7 @@ def read_records(capture_paths):
                 "addresses": recording.addresses,
                 "starts": recording.starts,
             }
+
         first += len(lines)
 
 
@@ -89,6 +92,7 @@ def decode(opcode, size):
     code = int(opcode).to_bytes(4, "little")[:size]
     instruction = next(DISASSEMBLER.disasm(code, 0))
     text = f"{instruction.mnemonic} {instruction.op_str}".strip()
+
     return re.sub(r"#-?(0x)?[0-9a-f]+", "#imm", text)
 
 
@@ -97,6 +101,7 @@ def disassemble(record):
     record = dict(record)
     opcodes, sizes = record.pop("opcodes"), record.pop("sizes")
     record["instructions"] = [decode(opcode, size) for opcode, size in zip(opcodes, sizes)]
+
     return record
 
 
@@ -116,7 +121,9 @@ def target_span(instructions, addresses):
         if calls:
             if instructions[b - 1].startswith(("pop", "bx")):
                 return calls[-1] + 1, b
+
             break
+
     return None
 
 
@@ -129,12 +136,14 @@ def crop(record):
     span = target_span(record["instructions"], addresses)
     if span is None:
         return None
+
     a, b = span
     lo, hi = starts[a], starts[b]
     record["instructions"] = record["instructions"][a:b]
     record["timestamps"] = [start - lo for start in starts[a:b]]
     record["trace"], record["std"] = record["trace"][lo:hi], record["std"][lo:hi]
     record["num_samples"] = hi - lo
+
     return record
 
 
@@ -145,7 +154,9 @@ def cuts(timestamps, n, chunk_size):
         cut = edges[bisect.bisect_right(edges, bounds[-1] + chunk_size) - 1]
         if cut <= bounds[-1]:
             raise click.ClickException(f"an instruction at sample {bounds[-1]} runs longer than {chunk_size} samples")
+
         bounds.append(cut)
+
     return bounds
 
 
@@ -158,9 +169,16 @@ def chunk(record, chunk_size):
     bounds = cuts(timestamps, n, chunk_size) if chunk_size else [0, n]
     for k, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
         first, last = bisect.bisect_left(timestamps, lo), bisect.bisect_left(timestamps, hi)
-        yield {**record, "trace": record["trace"][lo:hi], "std": record["std"][lo:hi], "num_samples": hi - lo,
-               "instructions": record["instructions"][first:last],
-               "timestamps": [t - lo for t in timestamps[first:last]], "chunk": k, "offset": lo}
+        yield {
+            **record,
+            "trace": record["trace"][lo:hi],
+            "std": record["std"][lo:hi],
+            "num_samples": hi - lo,
+            "instructions": record["instructions"][first:last],
+            "timestamps": [t - lo for t in timestamps[first:last]],
+            "chunk": k,
+            "offset": lo,
+        }
 
 
 def process_record(record, chunk_size):
@@ -168,4 +186,5 @@ def process_record(record, chunk_size):
     record = crop(disassemble(record))
     if record is None:
         return
+
     yield from chunk(record, chunk_size)

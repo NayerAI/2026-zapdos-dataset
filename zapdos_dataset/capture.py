@@ -14,6 +14,7 @@ Function n of the capture (counted from 1) is function (n - 1) % shard_size of s
     instr_opcode, instr_size, instr_sample, instr_blob_off   per executed instruction: its encoding, its length in
                           bytes, the sample it starts at (relative to the function's start) and its address
 """
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,6 +27,7 @@ class Recording:
 
     trace and std are in volts. starts are the samples the instructions start at, relative to the window's first
     sample."""
+
     number: int  # the function's number in the capture, from 1
     trace: np.ndarray  # float32
     std: np.ndarray  # float32
@@ -78,8 +80,9 @@ class Capture:
         return "instr_offsets" in self.root["shard_00"]
 
     def volts(self, counts):
-        return ((counts.astype(np.float64) - self._adc_min) * self._volts_per_count - self._range
-                - self._offset).astype(np.float32)
+        return (
+            (counts.astype(np.float64) - self._adc_min) * self._volts_per_count - self._range - self._offset
+        ).astype(np.float32)
 
     def __len__(self):
         """How many functions the capture holds."""
