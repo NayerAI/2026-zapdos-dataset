@@ -69,7 +69,7 @@ def check_annotated(src):
         raise click.ClickException(f"{src} is not annotated: run func_annotate on it first")
 
 
-def rows(jobs, captures):
+def process_jobs(jobs, captures):
     """One row per function: the mean and standard deviation over its repetitions in volts, cropped to the called
     function itself, from its first instruction to the end of its return (target_span).
 
