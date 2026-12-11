@@ -63,10 +63,27 @@ def build_dataset(capture_paths, num_proc):
     )
 
 
+def process_sample(sample):
+    sample = disassemble(sample)
+    sample = crop(sample)
+    sample = chunk(sample)
+    return sample
+
+
+def yield_samples(capture_paths):
+    for capture_path in capture_paths:
+        check_annotated(capture_path)
+        sample_path = capture_path / "samples.jsonl"
+        samples = read_samples(jsonl)
+        # TODO Do zarr stuff here
+        yield sample
+
+
 @click.command()
 @click.option(
     "--capture-path",
     "capture_paths",
+    multiple=True,
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
 )
@@ -129,23 +146,40 @@ def main(
     dedup_splits: str,
     num_proc: int|None,
 ):
-    dataset = build_dataset(capture_paths, num_proc)
-    click.echo(f"rows: {len(dataset)} functions from {len(srcs)} capture(s)", err=True)
+    samples = collect_samples(capture_paths)
+    num_proc = min(num_proc, len(jobs)) if num_proc and num_proc > 1 else None
+    dataset = Dataset.from_generator(
+        process_sample,
+        samples,
+        num_proc=num_proc,
+        fingerprint=uuid.uuid4().hex,
+        info=DatasetInfo(description=json.dumps(attrs[0] if len(attrs) == 1 else attrs)),
+    )
 
-    splits = split(dataset, validation, test, seed,
-                   validation_projects=read_projects(validation_projects),
-                   test_projects=read_projects(test_projects))
+    # TODO: Do deduplication here
+    seen = set()
+    dataset = dataset.filter(...)
 
-    if chunk_size:
-        splits = DatasetDict({name: chunk_split(rows, chunk_size, num_proc) for name, rows in splits.items()})
+    # TODO: Somewhere where it fits, use the names from validation_projects and test_projects to create the splits
 
-    if max_count is not None:
-        splits, stats = deduplicate(splits, max_count, seed, [s for s in dedup_splits.split(",") if s])
-        Path(dst).parent.mkdir(parents=True, exist_ok=True)
-        Path(str(Path(dst)) + ".dedup-stats.json").write_text(json.dumps(stats, indent=1, default=str))
 
-    splits.save_to_disk(dst, num_shards={name: 1 for name, rows in splits.items() if len(rows) == 0} or None)
-    click.echo(f"wrote {dst}: " + ", ".join(f"{name} {len(rows)}" for name, rows in splits.items()), err=True)
+    #dataset = build_dataset(capture_paths, num_proc)
+    #click.echo(f"rows: {len(dataset)} functions from {len(srcs)} capture(s)", err=True)
+
+    #splits = split(dataset, validation, test, seed,
+    #               validation_projects=read_projects(validation_projects),
+    #               test_projects=read_projects(test_projects))
+
+    #if chunk_size:
+    #    splits = DatasetDict({name: chunk_split(rows, chunk_size, num_proc) for name, rows in splits.items()})
+
+    #if max_count is not None:
+    #    splits, stats = deduplicate(splits, max_count, seed, [s for s in dedup_splits.split(",") if s])
+    #    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    #    Path(str(Path(dst)) + ".dedup-stats.json").write_text(json.dumps(stats, indent=1, default=str))
+
+    #splits.save_to_disk(dst, num_shards={name: 1 for name, rows in splits.items() if len(rows) == 0} or None)
+    #click.echo(f"wrote {dst}: " + ", ".join(f"{name} {len(rows)}" for name, rows in splits.items()), err=True)
 
 
 if __name__ == "__main__":
