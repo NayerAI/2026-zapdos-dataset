@@ -2,7 +2,7 @@
 name = "zapdos-dataset"
 version = "1.0.0"
 requires-python = ">=3.11"
-dependencies = ["capstone", "click", "datasets", "numpy", "scikit-learn", "zarr>=3"]
+dependencies = ["capstone", "click", "datasets", "numpy", "zarr>=3"]
 
 [project.scripts]
 zapdos-dataset = "dataset:main"

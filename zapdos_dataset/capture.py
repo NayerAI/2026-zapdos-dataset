@@ -1,7 +1,7 @@
 """Reading an annotated scakit function capture (zarr, after func_annotate).
 
 Only the storage format lives here: where a function's samples and instructions are, and how ADC counts become volts.
-What we make of a recording (disassembly, cropping, joining with the samples jsonl) is in rows.py.
+What we make of a recording (joining it with its jsonl line, disassembly, cropping, chunking) is in records.py.
 
 Layout: the capture has `num_shards` groups `shard_00`, `shard_01`, ..., each holding up to `shard_size` functions.
 Function n of the capture (counted from 1) is function (n - 1) % shard_size of shard (n - 1) // shard_size. Per shard:
@@ -24,13 +24,14 @@ import zarr
 class Recording:
     """One function's recording: its trigger window from the rising edge to its exit, and its executed instructions.
 
-    trace and std are in volts. samples are where the instructions start, relative to the window's first sample."""
+    trace and std are in volts. starts are the samples the instructions start at, relative to the window's first
+    sample."""
     number: int  # the function's number in the capture, from 1
     trace: np.ndarray  # float32
     std: np.ndarray  # float32
     opcodes: list[int]
     sizes: list[int]
-    samples: list[int]
+    starts: list[int]
     addresses: list[int]
     pulse_cycles: int
 
@@ -80,6 +81,15 @@ class Capture:
         return ((counts.astype(np.float64) - self._adc_min) * self._volts_per_count - self._range
                 - self._offset).astype(np.float32)
 
+    def __len__(self):
+        """How many functions the capture holds."""
+        return sum(len(self.root[f"shard_{s:02d}"]["func_exit_sample"]) for s in range(self.num_shards))
+
+    def __iter__(self):
+        """All recordings, in order."""
+        for s in range(self.num_shards):
+            yield from self.recordings(s)
+
     def recordings(self, shard_index):
         """The recordings of one shard, in order."""
         shard = Shard(self.root[f"shard_{shard_index:02d}"])
@@ -93,7 +103,7 @@ class Capture:
                 std=(shard.traces_std[lo:hi].astype(np.float64) * self._volts_per_count).astype(np.float32),
                 opcodes=shard.instr_opcode[first:last].tolist(),
                 sizes=shard.instr_size[first:last].tolist(),
-                samples=(shard.instr_sample[first:last] - self._rise).tolist(),
+                starts=(shard.instr_sample[first:last] - self._rise).tolist(),
                 addresses=shard.instr_blob_off[first:last].astype(np.int64).tolist(),
                 pulse_cycles=int(shard.func_pulse_cycles[i]),
             )
