@@ -12,7 +12,7 @@ from capstone import CS_ARCH_ARM, CS_MODE_THUMB, Cs
 from zapdos_dataset.capture import Capture
 
 KEYS = ("digest", "project", "path", "name", "sample", "instructions")
-RECORDS = "records.jsonl"
+RECORDS = "samples.jsonl"
 
 
 def read_jsonl(path):
