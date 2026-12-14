@@ -36,37 +36,55 @@ def read_jsonl(path):
     return lines
 
 
-def read_records(capture_paths):
-    """Read records from zarr file and sample.jsonl."""
+@lru_cache(maxsize=None)
+def read_lines(path):
+    """The lines of a records jsonl, read once per process."""
+    return read_jsonl(path)
+
+
+def shard_jobs(capture_paths):
+    """One (capture_path, shard_index, first_id) per shard, over all captures in order."""
+    jobs = []
     first = 1
     for path in map(Path, capture_paths):
         capture = Capture(path)
         if not capture.annotated:
             raise click.ClickException(f"{path} is not annotated: run func_annotate on it first")
 
-        lines = read_jsonl(path / RECORDS)
+        lines = read_lines(str(path / RECORDS))
         if len(lines) != len(capture):
             raise click.ClickException(f"{path} holds {len(capture)} functions but its {RECORDS} {len(lines)}")
 
-        for recording in capture:
-            line = lines[recording.number - 1]
-            yield {
-                "id": first + recording.number - 1,
-                "source": line["sample"],
-                "digest": line["digest"],
-                "project": line["project"],
-                "path": line["path"],
-                "name": line["name"],
-                "num_instructions": line["instructions"],
-                "trace": recording.trace,
-                "std": recording.std,
-                "opcodes": recording.opcodes,
-                "sizes": recording.sizes,
-                "addresses": recording.addresses,
-                "starts": recording.starts,
-            }
+        for shard_index in range(capture.num_shards):
+            jobs.append((str(path), shard_index, first))
 
         first += len(lines)
+
+    return jobs
+
+
+def read_shard(capture_path, shard_index, first):
+    """One record per function of one shard."""
+    path = Path(capture_path)
+    capture = Capture(path)
+    lines = read_lines(str(path / RECORDS))
+    for recording in capture.recordings(shard_index):
+        line = lines[recording.number - 1]
+        yield {
+            "id": first + recording.number - 1,
+            "source": line["sample"],
+            "digest": line["digest"],
+            "project": line["project"],
+            "path": line["path"],
+            "name": line["name"],
+            "num_instructions": line["instructions"],
+            "trace": recording.trace,
+            "std": recording.std,
+            "opcodes": recording.opcodes,
+            "sizes": recording.sizes,
+            "addresses": recording.addresses,
+            "starts": recording.starts,
+        }
 
 
 DISASSEMBLER = Cs(CS_ARCH_ARM, CS_MODE_THUMB)

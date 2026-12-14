@@ -543,6 +543,18 @@ http = [
 ]
 
 [[package]]
+name = "ftst"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/81/91/98b40e79344e79d9ca143d67c9f3fe7e2e5a30792720c404946b066ba500/ftst-0.1.0.tar.gz", hash = "sha256:8320337abed3fefd391ea4f0ac0146f6d7fc16ae620099e67026e6323e43d0a3", size = 44327, upload-time = "2026-12-10T17:31:01.061Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/53/40540772e7a2875e7aa4ec157e30419d07b4d035a316d3deb7c6e85b2cd5/ftst-0.1.0-py3-none-any.whl", hash = "sha256:e918f581b2c5bae11c8a1c64505922374e5acf447f2828b8c0cd030a7a9770f9", size = 33467, upload-time = "2026-12-10T17:30:59.735Z" },
+]
+
+[[package]]
 name = "google-crc32c"
 version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1857,6 +1869,7 @@ dependencies = [
     { name = "capstone" },
     { name = "click" },
     { name = "datasets" },
+    { name = "ftst" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -1868,6 +1881,7 @@ requires-dist = [
     { name = "capstone" },
     { name = "click" },
     { name = "datasets" },
+    { name = "ftst", specifier = "==0.1.0" },
     { name = "numpy" },
     { name = "zarr", specifier = ">=3" },
 ]

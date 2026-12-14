@@ -86,7 +86,7 @@ class Capture:
 
     def __len__(self):
         """How many functions the capture holds."""
-        return sum(len(self.root[f"shard_{s:02d}"]["func_exit_sample"]) for s in range(self.num_shards))
+        return sum(self.root[f"shard_{s:02d}"]["func_exit_sample"].shape[0] for s in range(self.num_shards))
 
     def __iter__(self):
         """All recordings, in order."""

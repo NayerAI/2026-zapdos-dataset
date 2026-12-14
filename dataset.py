@@ -4,13 +4,16 @@ import json
 import uuid
 import random
 import collections
+import multiprocessing as mp
+from functools import partial
 from pathlib import Path
 
 import click
 from datasets import Dataset, DatasetDict, DatasetInfo
+from ftst import tqdm
 
 from zapdos_dataset.capture import Capture
-from zapdos_dataset.records import process_record, read_records
+from zapdos_dataset.records import process_record, read_shard, shard_jobs
 
 
 def deduplicate_chunks(instructions, max_count, seed=0):
@@ -37,16 +40,28 @@ def deduplicate(dataset, max_count):
 
     return dataset.select(deduplicate_chunks(instructions, max_count))
 
-def yield_records(capture_paths, chunk_size):
-    for record in read_records(capture_paths):
-        yield from process_record(record, chunk_size)
+
+def process_shard(job, chunk_size):
+    capture_path, shard_index, first = job
+    rows = []
+    for record in read_shard(capture_path, shard_index, first):
+        rows.extend(process_record(record, chunk_size))
+    return rows
+
+
+def yield_records(capture_paths, chunk_size, num_proc):
+    jobs = shard_jobs(capture_paths)
+    with mp.Pool(num_proc) as pool:
+        results = pool.imap(partial(process_shard, chunk_size=chunk_size), jobs)
+        for rows in tqdm(results, total=len(jobs), desc="Process dataset"):
+            yield from rows
 
 
 def read_projects(path: Path):
     data = path.read_text()
     lines = data.splitlines()
-    projects = {line for line in lines if line}
-    return projects 
+    projects = {line.strip() for line in lines if line.strip()}
+    return projects
 
 
 def split(dataset, validation_projects, test_projects):
@@ -116,6 +131,12 @@ def split(dataset, validation_projects, test_projects):
     default=None,
     help="Only keep <max-count> duplicates of each instruction sequence.",
 )
+@click.option(
+    "--num-proc",
+    type=int,
+    default=None,
+    help="Processes reading the capture shards in parallel. Default: all cores.",
+)
 def main(
     capture_paths: tuple[Path, ...],
     output_path: Path,
@@ -123,6 +144,7 @@ def main(
     test_projects_path: Path,
     chunk_size: int,
     max_count: int|None,
+    num_proc: int|None,
 ):
     if output_path.exists():
         raise click.ClickException(f"{output_path} already exists")
@@ -133,7 +155,7 @@ def main(
     attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
     dataset = Dataset.from_generator(
         yield_records,
-        gen_kwargs={"capture_paths": tuple(map(str, capture_paths)), "chunk_size": chunk_size},
+        gen_kwargs={"capture_paths": tuple(map(str, capture_paths)), "chunk_size": chunk_size, "num_proc": num_proc},
         fingerprint=uuid.uuid4().hex,
         info=DatasetInfo(description=json.dumps(attrs[0] if len(attrs) == 1 else attrs)),
     )
