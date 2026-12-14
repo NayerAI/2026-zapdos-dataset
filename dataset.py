@@ -2,6 +2,7 @@
 
 import json
 import uuid
+import random
 import collections
 from pathlib import Path
 
@@ -149,7 +150,7 @@ def main(
         output_path,
         num_shards={name: 1 for name, records in splits.items() if len(records) == 0} or None,
     )
-    click.echo(f"wrote {output_path}: " + ", ".join(f"{name} {len(records)}" for name, record in splits.items()), err=True)
+    click.echo(f"wrote {output_path}: " + ", ".join(f"{name} {len(records)}" for name, records in splits.items()), err=True)
 
 
 if __name__ == "__main__":
