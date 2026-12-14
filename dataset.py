@@ -1,37 +1,51 @@
-"""Build a zapdos dataset based on power trace recordings.
-
-    python dataset.py --capture-path CAPTURE [--capture-path CAPTURE ...] --output-path DST \
-        --validation-projects validation.txt --test-projects test.txt [--chunk-size 4000] [--max-count N]
-
-Each capture directory is an annotated scakit capture holding its records.jsonl (line n: function n). The pipeline:
-
-1. read_records: one record per captured function, over all captures (zapdos_dataset/records.py, capture.py)
-2. per record: disassemble -> crop -> chunk, so one record becomes one or more rows
-3. deduplicate: at most --max-count rows per instruction sequence, over the whole dataset
-4. split by project: the listed validation and test projects, train gets the rest; "project" is saved as "group"
-"""
+"""Build a zapdos dataset based on power trace recordings."""
 
 import json
 import uuid
+import collections
 from pathlib import Path
 
 import click
 from datasets import Dataset, DatasetDict, DatasetInfo
 
 from zapdos_dataset.capture import Capture
-from zapdos_dataset.deduplicate import deduplicate
 from zapdos_dataset.records import process_record, read_records
 
 
-def yield_rows(capture_paths, chunk_size):
+def deduplicate_chunks(instructions, max_count, seed=0):
+    keys = ["\n".join(sequence) for sequence in instructions]
+    order = list(range(len(keys)))
+    random.Random(seed).shuffle(order)
+
+    counts = collections.Counter()
+    kept = []
+    for index in order:
+        if counts[keys[index]] < max_count:
+            counts[keys[index]] += 1
+            kept.append(index)
+
+    return sorted(kept)
+
+
+def deduplicate(dataset, max_count):
+    instructions = (
+        sequence
+        for batch in dataset.select_columns(["instructions"]).iter(batch_size=10000)
+        for sequence in batch["instructions"]
+    )
+
+    return dataset.select(deduplicate_chunks(instructions, max_count))
+
+def yield_records(capture_paths, chunk_size):
     for record in read_records(capture_paths):
         yield from process_record(record, chunk_size)
 
 
-def read_projects(path):
-    names = [line.split("#", 1)[0].strip() for line in Path(path).read_text().splitlines()]
-
-    return {name for name in names if name}
+def read_projects(path: Path):
+    data = path.read_text()
+    lines = data.splitlines()
+    projects = {line for line in lines if line}
+    return projects 
 
 
 def split(dataset, validation_projects, test_projects):
@@ -110,29 +124,32 @@ def main(
     max_count: int|None,
 ):
     if output_path.exists():
-        raise click.ClickException(f"{output_path} exists; pick a new output path")
+        raise click.ClickException(f"{output_path} already exists")
 
     validation_projects = read_projects(validation_projects_path)
     test_projects = read_projects(test_projects_path)
 
     attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
     dataset = Dataset.from_generator(
-        yield_rows,
+        yield_records,
         gen_kwargs={"capture_paths": tuple(map(str, capture_paths)), "chunk_size": chunk_size},
         fingerprint=uuid.uuid4().hex,
         info=DatasetInfo(description=json.dumps(attrs[0] if len(attrs) == 1 else attrs)),
     )
-    click.echo(f"{len(dataset)} rows from {len(capture_paths)} capture(s)", err=True)
+    click.echo(f"{len(dataset)} records from {len(capture_paths)} capture(s)", err=True)
 
     if max_count is not None:
         dataset = deduplicate(dataset, max_count)
-        click.echo(f"{len(dataset)} rows after keeping at most {max_count} per instruction sequence", err=True)
+        click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences", err=True)
 
     splits = split(dataset, validation_projects, test_projects)
     splits = splits.rename_column("project", "group")
 
-    splits.save_to_disk(output_path, num_shards={name: 1 for name, rows in splits.items() if len(rows) == 0} or None)
-    click.echo(f"wrote {output_path}: " + ", ".join(f"{name} {len(rows)}" for name, rows in splits.items()), err=True)
+    splits.save_to_disk(
+        output_path,
+        num_shards={name: 1 for name, records in splits.items() if len(records) == 0} or None,
+    )
+    click.echo(f"wrote {output_path}: " + ", ".join(f"{name} {len(records)}" for name, record in splits.items()), err=True)
 
 
 if __name__ == "__main__":
