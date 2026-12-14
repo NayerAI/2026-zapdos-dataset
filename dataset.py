@@ -1,6 +1,7 @@
 """Build a zapdos dataset based on power trace recordings."""
 
 import json
+import re
 import uuid
 import random
 import collections
@@ -63,6 +64,19 @@ def yield_records(capture_paths, capture_splits, chunk_size, num_proc):
             yield from rows
 
 
+def find_captures(path: Path):
+    """The capture subdirectories of a directory, ordered by the first line they hold (capture_A-B), then by name."""
+
+    def key(capture):
+        numbers = re.findall(r"\d+", capture.name)
+        return (int(numbers[0]) if numbers else -1, capture.name)
+
+    captures = sorted((sub for sub in path.iterdir() if (sub / "zarr.json").is_file()), key=key)
+    if not captures:
+        raise click.ClickException(f"{path} holds no capture subdirectories")
+    return tuple(captures)
+
+
 def read_projects(path: Path):
     data = path.read_text()
     lines = data.splitlines()
@@ -107,28 +121,22 @@ def split(dataset, validation_projects, test_projects):
 
 @click.command()
 @click.option(
-    "--train-capture",
-    "train_captures",
-    multiple=True,
+    "--train-path",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Annotated train capture holding its samples.jsonl. Repeat for several captures.",
+    help="Directory whose subdirectories are the annotated train captures, each holding its samples.jsonl.",
 )
 @click.option(
-    "--validation-capture",
-    "validation_captures",
-    multiple=True,
+    "--validation-path",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Annotated validation capture. Repeat for several captures.",
+    help="Directory whose subdirectories are the annotated validation captures, each holding its samples.jsonl.",
 )
 @click.option(
-    "--test-capture",
-    "test_captures",
-    multiple=True,
+    "--test-path",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Annotated test capture. Repeat for several captures.",
+    help="Directory whose subdirectories are the annotated test captures, each holding its samples.jsonl.",
 )
 @click.option(
     "--output-path",
@@ -169,9 +177,9 @@ def split(dataset, validation_projects, test_projects):
     help="Processes reading the capture shards in parallel. Default: all cores.",
 )
 def main(
-    train_captures: tuple[Path, ...],
-    validation_captures: tuple[Path, ...],
-    test_captures: tuple[Path, ...],
+    train_path: Path,
+    validation_path: Path,
+    test_path: Path,
     output_path: Path,
     validation_projects_path: Path,
     test_projects_path: Path,
@@ -185,10 +193,11 @@ def main(
     validation_projects = read_projects(validation_projects_path)
     test_projects = read_projects(test_projects_path)
 
-    capture_paths = train_captures + validation_captures + test_captures
-    capture_splits = (
-        ("train",) * len(train_captures) + ("validation",) * len(validation_captures) + ("test",) * len(test_captures)
-    )
+    captures = {name: find_captures(path) for name, path in zip(SPLITS, (train_path, validation_path, test_path))}
+    capture_paths = tuple(path for name in SPLITS for path in captures[name])
+    capture_splits = tuple(name for name in SPLITS for _ in captures[name])
+    for name in SPLITS:
+        click.echo(f"{len(captures[name])} {name} capture(s)", err=True)
 
     attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
     dataset = Dataset.from_generator(
