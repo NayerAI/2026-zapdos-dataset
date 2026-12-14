@@ -71,8 +71,7 @@ def read_projects(path: Path):
 
 
 def drop_held_out(dataset, held_out):
-    """A train capture may still hold functions of validation or test projects, recorded on the train board. Drop
-    them, so that each split only holds recordings from its own captures."""
+    """Make sure there are no projects from val or test in train."""
     keep = [
         index
         for index, (project, name) in enumerate(zip(dataset["project"], dataset["capture_split"]))
