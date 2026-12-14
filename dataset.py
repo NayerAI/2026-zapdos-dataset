@@ -124,19 +124,19 @@ def split(dataset, validation_projects, test_projects):
     "--train-path",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Directory whose subdirectories are the annotated train captures, each holding its samples.jsonl.",
+    help="Directory whose subdirectories are the annotated train captures.",
 )
 @click.option(
     "--validation-path",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Directory whose subdirectories are the annotated validation captures, each holding its samples.jsonl.",
+    help="Directory whose subdirectories are the annotated validation captures.",
 )
 @click.option(
     "--test-path",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Directory whose subdirectories are the annotated test captures, each holding its samples.jsonl.",
+    help="Directory whose subdirectories are the annotated test captures.",
 )
 @click.option(
     "--output-path",
