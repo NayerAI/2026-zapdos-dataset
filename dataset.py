@@ -14,11 +14,10 @@ from datasets import Dataset, DatasetDict, DatasetInfo
 from ftst import tqdm
 
 from zapdos_dataset.capture import Capture
-from zapdos_dataset.records import process_record, read_shard, shard_jobs
+from zapdos_dataset.records import RECORDS, process_record, read_jsonl, read_shard, shard_jobs
 
 
-def deduplicate_chunks(instructions, max_count, seed=0):
-    keys = ["\n".join(sequence) for sequence in instructions]
+def deduplicate_chunks(keys, max_count, seed=0):
     order = list(range(len(keys)))
     random.Random(seed).shuffle(order)
 
@@ -33,13 +32,22 @@ def deduplicate_chunks(instructions, max_count, seed=0):
 
 
 def deduplicate(dataset, max_count):
-    instructions = (
-        sequence
-        for batch in dataset.select_columns(["instructions"]).iter(batch_size=10000)
-        for sequence in batch["instructions"]
-    )
+    """Keep at most max_count rows per instruction sequence within each split, so train duplicates never crowd out validation or test rows."""
+    columns = dataset.select_columns(["instructions", "capture_split"])
+    keys = {name: [] for name in SPLITS}
+    indices = {name: [] for name in SPLITS}
+    index = 0
+    for batch in columns.iter(batch_size=10000):
+        for sequence, name in zip(batch["instructions"], batch["capture_split"]):
+            keys[name].append("\n".join(sequence))
+            indices[name].append(index)
+            index += 1
 
-    return dataset.select(deduplicate_chunks(instructions, max_count))
+    kept = []
+    for name in SPLITS:
+        kept.extend(indices[name][k] for k in deduplicate_chunks(keys[name], max_count))
+
+    return dataset.select(sorted(kept))
 
 
 SPLITS = ("train", "validation", "test")
@@ -105,26 +113,37 @@ def drop_held_out(dataset, held_out):
     return dataset.select(keep)
 
 
-def split(dataset, validation_projects, test_projects):
+def check_captures(captures, validation_projects, test_projects):
+    """Before any processing: every listed project has functions in its split's captures, and those captures hold no other project."""
     both = validation_projects & test_projects
     if both:
         raise click.ClickException(f"in both the validation and the test projects: {', '.join(sorted(both))}")
 
-    listed = {"validation": validation_projects, "test": test_projects}
-    projects = dataset["project"]
-    capture_splits = dataset["capture_split"]
-
-    for name, wanted in listed.items():
-        found = {project for project, other in zip(projects, capture_splits) if other == name}
+    for name, wanted in {"validation": validation_projects, "test": test_projects}.items():
+        found = {line["project"] for path in captures[name] for line in read_jsonl(path / RECORDS)}
         missing = wanted - found
         if missing:
-            raise click.ClickException(f"{name} projects without rows in their captures: {', '.join(sorted(missing))}")
+            raise click.ClickException(f"{name} projects without functions in their captures: {', '.join(sorted(missing))}")
         unlisted = found - wanted
         if unlisted:
             raise click.ClickException(f"{name} captures hold unlisted projects: {', '.join(sorted(unlisted))}")
 
+
+def warn_lost(dataset, listed, stage):
+    """Warn about listed validation or test projects that have no rows left after a stage."""
+    found = collections.defaultdict(set)
+    for project, name in zip(dataset["project"], dataset["capture_split"]):
+        found[name].add(project)
+
+    for name, wanted in listed.items():
+        lost = wanted - found[name]
+        if lost:
+            click.echo(f"Warning: {name} projects without rows {stage}: {', '.join(sorted(lost))}", err=True)
+
+
+def split(dataset):
     indices = {name: [] for name in SPLITS}
-    for index, name in enumerate(capture_splits):
+    for index, name in enumerate(dataset["capture_split"]):
         indices[name].append(index)
 
     return DatasetDict({name: dataset.select(indices[name]).remove_columns("capture_split") for name in SPLITS})
@@ -205,6 +224,8 @@ def main(
     test_projects = read_projects(test_projects_path)
 
     captures = {name: find_captures(path) for name, path in zip(SPLITS, (train_path, validation_path, test_path))}
+    check_captures(captures, validation_projects, test_projects)
+    listed = {"validation": validation_projects, "test": test_projects}
     capture_paths = tuple(path for name in SPLITS for path in captures[name])
     capture_splits = tuple(name for name in SPLITS for _ in captures[name])
     for name in SPLITS:
@@ -228,12 +249,14 @@ def main(
     dataset = drop_held_out(dataset, validation_projects | test_projects)
     dropped = before - len(dataset)
     click.echo(f"{len(dataset)} records after dropping {dropped} of validation or test projects from train", err=True)
+    warn_lost(dataset, listed, "after cropping (all their functions were inlined)")
 
     if max_count is not None:
         dataset = deduplicate(dataset, max_count)
-        click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences", err=True)
+        click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences per split", err=True)
+        warn_lost(dataset, listed, "after deduplication")
 
-    splits = split(dataset, validation_projects, test_projects)
+    splits = split(dataset)
     splits = splits.rename_column("project", "group")
 
     splits.save_to_disk(
