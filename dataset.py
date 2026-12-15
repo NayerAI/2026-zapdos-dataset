@@ -47,8 +47,19 @@ SPLITS = ("train", "validation", "test")
 
 def process_shard(job, chunk_size, capture_splits):
     capture_path, shard_index, first = job
+    path = Path(capture_path)
+    total = Capture(path).root[f"shard_{shard_index:02d}"]["func_exit_sample"].shape[0]
+    worker = mp.current_process()._identity[0] if mp.current_process()._identity else 1
+    records = tqdm(
+        read_shard(capture_path, shard_index, first),
+        total=total,
+        desc=f"{path.name} shard_{shard_index:02d}",
+        unit="fn",
+        position=worker,
+        leave=False,
+    )
     rows = []
-    for record in read_shard(capture_path, shard_index, first):
+    for record in records:
         for row in process_record(record, chunk_size):
             row["capture_split"] = capture_splits[capture_path]
             rows.append(row)
@@ -60,7 +71,7 @@ def yield_records(capture_paths, capture_splits, chunk_size, num_proc):
     process = partial(process_shard, chunk_size=chunk_size, capture_splits=dict(zip(capture_paths, capture_splits)))
     with mp.Pool(num_proc) as pool:
         results = pool.imap(process, jobs)
-        for rows in tqdm(results, total=len(jobs), desc="Process dataset"):
+        for rows in tqdm(results, total=len(jobs), desc="Process dataset", unit="shard", position=0):
             yield from rows
 
 
