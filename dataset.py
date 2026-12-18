@@ -31,11 +31,11 @@ def deduplicate_chunks(keys, max_count, seed=0):
     return sorted(kept)
 
 
-def deduplicate(dataset, max_count):
+def deduplicate(dataset, max_count, names):
     """Keep at most max_count rows per instruction sequence within each split, so train duplicates never crowd out validation or test rows."""
     columns = dataset.select_columns(["instructions", "capture_split"])
-    keys = {name: [] for name in SPLITS}
-    indices = {name: [] for name in SPLITS}
+    keys = {name: [] for name in names}
+    indices = {name: [] for name in names}
     index = 0
     for batch in columns.iter(batch_size=10000):
         for sequence, name in zip(batch["instructions"], batch["capture_split"]):
@@ -44,7 +44,7 @@ def deduplicate(dataset, max_count):
             index += 1
 
     kept = []
-    for name in SPLITS:
+    for name in names:
         kept.extend(indices[name][k] for k in deduplicate_chunks(keys[name], max_count))
 
     return dataset.select(sorted(kept))
@@ -141,24 +141,35 @@ def warn_lost(dataset, listed, stage):
             click.echo(f"Warning: {name} projects without rows {stage}: {', '.join(sorted(lost))}", err=True)
 
 
-def split(dataset):
-    indices = {name: [] for name in SPLITS}
+def split(dataset, names):
+    indices = {name: [] for name in names}
     for index, name in enumerate(dataset["capture_split"]):
         indices[name].append(index)
 
-    return DatasetDict({name: dataset.select(indices[name]).remove_columns("capture_split") for name in SPLITS})
+    return DatasetDict({name: dataset.select(indices[name]).remove_columns("capture_split") for name in names})
+
+
+def check_options(train_path, validation_path, validation_projects_path, test_projects_path):
+    """Either all of train, validation and their project lists, or only a test path for a test-only dataset."""
+    full = (train_path, validation_path, validation_projects_path, test_projects_path)
+    if all(option is not None for option in full):
+        return SPLITS
+    if all(option is None for option in full):
+        return ("test",)
+    raise click.ClickException(
+        "give --train-path, --validation-path, --validation-projects and --test-projects together, "
+        "or only --test-path for a test-only dataset"
+    )
 
 
 @click.command()
 @click.option(
     "--train-path",
-    required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Directory whose subdirectories are the annotated train captures.",
+    help="Directory whose subdirectories are the annotated train captures. Leave out, with the validation options, for a test-only dataset.",
 )
 @click.option(
     "--validation-path",
-    required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     help="Directory whose subdirectories are the annotated validation captures.",
 )
@@ -177,16 +188,14 @@ def split(dataset):
 @click.option(
     "--validation-projects",
     "validation_projects_path",
-    required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="File with validation projects. One per line.",
+    help="File with validation projects. One per line. Not used for a test-only dataset.",
 )
 @click.option(
     "--test-projects",
     "test_projects_path",
-    required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="File with test projects. One per line.",
+    help="File with test projects. One per line. Not used for a test-only dataset.",
 )
 @click.option(
     "--chunk-size",
@@ -207,12 +216,12 @@ def split(dataset):
     help="Processes reading the capture shards in parallel. Default: all cores.",
 )
 def main(
-    train_path: Path,
-    validation_path: Path,
+    train_path: Path|None,
+    validation_path: Path|None,
     test_path: Path,
     output_path: Path,
-    validation_projects_path: Path,
-    test_projects_path: Path,
+    validation_projects_path: Path|None,
+    test_projects_path: Path|None,
     chunk_size: int,
     max_count: int|None,
     num_proc: int|None,
@@ -220,15 +229,16 @@ def main(
     if output_path.exists():
         raise click.ClickException(f"{output_path} already exists")
 
-    validation_projects = read_projects(validation_projects_path)
-    test_projects = read_projects(test_projects_path)
-
-    captures = {name: find_captures(path) for name, path in zip(SPLITS, (train_path, validation_path, test_path))}
-    check_captures(captures, validation_projects, test_projects)
-    listed = {"validation": validation_projects, "test": test_projects}
-    capture_paths = tuple(path for name in SPLITS for path in captures[name])
-    capture_splits = tuple(name for name in SPLITS for _ in captures[name])
-    for name in SPLITS:
+    names = check_options(train_path, validation_path, validation_projects_path, test_projects_path)
+    paths = {"train": train_path, "validation": validation_path, "test": test_path}
+    captures = {name: find_captures(paths[name]) for name in names}
+    listed = {}
+    if "train" in names:
+        listed = {"validation": read_projects(validation_projects_path), "test": read_projects(test_projects_path)}
+        check_captures(captures, listed["validation"], listed["test"])
+    capture_paths = tuple(path for name in names for path in captures[name])
+    capture_splits = tuple(name for name in names for _ in captures[name])
+    for name in names:
         click.echo(f"{len(captures[name])} {name} capture(s)", err=True)
 
     attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
@@ -245,18 +255,19 @@ def main(
     )
     click.echo(f"{len(dataset)} records from {len(capture_paths)} capture(s)", err=True)
 
-    before = len(dataset)
-    dataset = drop_held_out(dataset, validation_projects | test_projects)
-    dropped = before - len(dataset)
-    click.echo(f"{len(dataset)} records after dropping {dropped} of validation or test projects from train", err=True)
-    warn_lost(dataset, listed, "after cropping (all their functions were inlined)")
+    if "train" in names:
+        before = len(dataset)
+        dataset = drop_held_out(dataset, listed["validation"] | listed["test"])
+        dropped = before - len(dataset)
+        click.echo(f"{len(dataset)} records after dropping {dropped} of validation or test projects from train", err=True)
+        warn_lost(dataset, listed, "after cropping (all their functions were inlined)")
 
     if max_count is not None:
-        dataset = deduplicate(dataset, max_count)
+        dataset = deduplicate(dataset, max_count, names)
         click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences per split", err=True)
         warn_lost(dataset, listed, "after deduplication")
 
-    splits = split(dataset)
+    splits = split(dataset, names)
     splits = splits.rename_column("project", "group")
 
     splits.save_to_disk(
