@@ -2,11 +2,14 @@
 
 import bisect
 import json
+import math
+import random
 import re
 from functools import lru_cache
 from pathlib import Path
 
 import click
+import numpy as np
 from capstone import CS_ARCH_ARM, CS_MODE_THUMB, Cs
 
 from zapdos_dataset.capture import Capture
@@ -84,6 +87,7 @@ def read_shard(capture_path, shard_index, first):
             "sizes": recording.sizes,
             "addresses": recording.addresses,
             "starts": recording.starts,
+            "cycles": recording.cycles,
         }
 
 
@@ -128,6 +132,7 @@ def crop(record):
     record = dict(record)
     addresses = record.pop("addresses")
     starts = record.pop("starts")
+    cycles = record.pop("cycles")
     span = crop_instructions(record["instructions"], addresses)
     if span is None:
         return None
@@ -137,6 +142,8 @@ def crop(record):
     hi = starts[b]
     record["instructions"] = record["instructions"][a:b]
     record["timestamps"] = [start - lo for start in starts[a:b]]
+    record["cycles"] = [cycle - cycles[a] for cycle in cycles[a:b]]
+    record["num_cycles"] = cycles[b] - cycles[a]
     record["trace"] = record["trace"][lo:hi]
     record["std"] = record["std"][lo:hi]
     record["num_samples"] = hi - lo
@@ -144,46 +151,46 @@ def crop(record):
     return record
 
 
-def cuts(timestamps, n, chunk_size):
-    """Chunk boundaries."""
-    edges = [*timestamps, n]
-    bounds = [0]
-    while bounds[-1] < n:
-        cut = edges[bisect.bisect_right(edges, bounds[-1] + chunk_size) - 1]
-        if cut <= bounds[-1]:
-            raise click.ClickException(f"an instruction at sample {bounds[-1]} runs longer than {chunk_size} samples")
+def chunk(record, chunk_cycles, context_cycles, random_offset):
+    """Cut every chunk_cycles cycles, with context_cycles more on both sides of the trace (zeros outside the function).
 
-        bounds.append(cut)
+    An instruction belongs to the chunk in which it starts, wherever the cuts fall. With random_offset, the first chunk
+    starts up to chunk_cycles - 1 cycles before the function."""
+    record = dict(record)
+    cycles = record.pop("cycles")
+    num_cycles = record.pop("num_cycles")
+    size = chunk_cycles or num_cycles
+    start = -random.Random(record["id"]).randrange(size) if random_offset and chunk_cycles else 0
 
-    return bounds
-
-
-def chunk(record, chunk_size):
-    """Cut into chunks of at most chunk_size."""
-    timestamps = record["timestamps"]
-    n = record["num_samples"]
-    bounds = cuts(timestamps, n, chunk_size) if chunk_size else [0, n]
-    for k, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
-        first = bisect.bisect_left(timestamps, lo)
-        last = bisect.bisect_left(timestamps, hi)
+    samples_per_cycle = record["num_samples"] / num_cycles
+    context = round(context_cycles * samples_per_cycle)
+    padding = context + math.ceil(size * samples_per_cycle)
+    trace = np.pad(record["trace"], padding)
+    std = np.pad(record["std"], padding)
+    for k, cycle in enumerate(range(start, num_cycles, size)):
+        lo = round(cycle * samples_per_cycle)
+        hi = round((cycle + size) * samples_per_cycle)
+        first = bisect.bisect_left(cycles, cycle)
+        last = bisect.bisect_left(cycles, cycle + size)
+        window = slice(padding + lo - context, padding + hi + context)
         yield {
             **record,
-            "trace": record["trace"][lo:hi],
-            "std": record["std"][lo:hi],
+            "trace": trace[window],
+            "std": std[window],
             "num_samples": hi - lo,
             "instructions": record["instructions"][first:last],
-            "timestamps": [t - lo for t in timestamps[first:last]],
+            "timestamps": [t - lo for t in record["timestamps"][first:last]],
             "chunk": k,
             "offset": lo,
         }
 
 
-def process_record(record, chunk_size):
+def process_record(record, chunk_cycles, context_cycles, random_offset):
     """All steps for one record: the rows it becomes (none if the function was inlined)."""
     record = disassemble(record)
     record = crop(record)
     if record is None:
         return
 
-    chunks = chunk(record, chunk_size)
+    chunks = chunk(record, chunk_cycles, context_cycles, random_offset)
     yield from chunks

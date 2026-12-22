@@ -53,7 +53,7 @@ def deduplicate(dataset, max_count, names):
 SPLITS = ("train", "validation", "test")
 
 
-def process_shard(job, chunk_size, capture_splits):
+def process_shard(job, chunk_cycles, context_cycles, capture_splits):
     capture_path, shard_index, first = job
     path = Path(capture_path)
     total = Capture(path).root[f"shard_{shard_index:02d}"]["func_exit_sample"].shape[0]
@@ -66,17 +66,23 @@ def process_shard(job, chunk_size, capture_splits):
         position=worker,
         leave=False,
     )
+    name = capture_splits[capture_path]
     rows = []
     for record in records:
-        for row in process_record(record, chunk_size):
-            row["capture_split"] = capture_splits[capture_path]
+        for row in process_record(record, chunk_cycles, context_cycles, random_offset=name == "train"):
+            row["capture_split"] = name
             rows.append(row)
     return rows
 
 
-def yield_records(capture_paths, capture_splits, chunk_size, num_proc):
+def yield_records(capture_paths, capture_splits, chunk_cycles, context_cycles, num_proc):
     jobs = shard_jobs(capture_paths)
-    process = partial(process_shard, chunk_size=chunk_size, capture_splits=dict(zip(capture_paths, capture_splits)))
+    process = partial(
+        process_shard,
+        chunk_cycles=chunk_cycles,
+        context_cycles=context_cycles,
+        capture_splits=dict(zip(capture_paths, capture_splits)),
+    )
     with mp.Pool(num_proc) as pool:
         results = pool.imap(process, jobs)
         for rows in tqdm(results, total=len(jobs), desc="Process dataset", unit="shard", position=0):
@@ -198,10 +204,16 @@ def check_options(train_path, validation_path, validation_projects_path, test_pr
     help="File with test projects. One per line. Not used for a test-only dataset.",
 )
 @click.option(
-    "--chunk-size",
-    default=4000,
+    "--chunk-cycles",
+    default=32,
     show_default=True,
-    help="Samples in a chunk. 0 keeps every function whole.",
+    help="Device cycles in a chunk. 0 keeps every function whole. Train chunks start at a random cycle per function.",
+)
+@click.option(
+    "--context-cycles",
+    default=0,
+    show_default=True,
+    help="Device cycles of context on each side of a chunk's trace. Their instructions are not in the chunk.",
 )
 @click.option(
     "--max-count",
@@ -222,7 +234,8 @@ def main(
     output_path: Path,
     validation_projects_path: Path|None,
     test_projects_path: Path|None,
-    chunk_size: int,
+    chunk_cycles: int,
+    context_cycles: int,
     max_count: int|None,
     num_proc: int|None,
 ):
@@ -247,7 +260,8 @@ def main(
         gen_kwargs={
             "capture_paths": tuple(map(str, capture_paths)),
             "capture_splits": capture_splits,
-            "chunk_size": chunk_size,
+            "chunk_cycles": chunk_cycles,
+            "context_cycles": context_cycles,
             "num_proc": num_proc,
         },
         fingerprint=uuid.uuid4().hex,
