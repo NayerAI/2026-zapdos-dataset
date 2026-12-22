@@ -66,12 +66,12 @@ def shard_jobs(capture_paths):
     return jobs
 
 
-def read_shard(capture_path, shard_index, first):
-    """One record per function of one shard."""
+def read_shard(capture_path, shard_index, first, traces=True):
+    """One record per function of one shard, with empty traces without traces."""
     path = Path(capture_path)
     capture = Capture(path)
     lines = read_lines(str(path / RECORDS))
-    for recording in capture.recordings(shard_index):
+    for recording in capture.recordings(shard_index, traces):
         line = lines[recording.number - 1]
         yield {
             "id": first + recording.number - 1,

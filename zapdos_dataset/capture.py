@@ -96,12 +96,13 @@ class Capture:
         for s in range(self.num_shards):
             yield from self.recordings(s)
 
-    def recordings(self, shard_index):
-        """The recordings of one shard, in order."""
+    def recordings(self, shard_index, traces=True):
+        """The recordings of one shard, in order, with empty trace and std without traces."""
         shard = Shard(self.root[f"shard_{shard_index:02d}"])
         for i in range(len(shard)):
             begin = int(shard.func_offsets[i])
-            lo, hi = begin + self._rise, begin + int(shard.func_exit_sample[i])
+            lo = begin + self._rise
+            hi = begin + int(shard.func_exit_sample[i]) if traces else lo
             first, last = shard.instr_offsets[i], shard.instr_offsets[i + 1]
             yield Recording(
                 number=shard_index * self.shard_size + i + 1,

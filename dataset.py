@@ -5,11 +5,10 @@ import re
 import uuid
 import random
 import collections
-import multiprocessing as mp
-from functools import partial
 from pathlib import Path
 
 import click
+import multiprocess as mp
 from datasets import Dataset, DatasetDict, DatasetInfo
 from ftst import tqdm
 
@@ -53,40 +52,30 @@ def deduplicate(dataset, max_count, names):
 SPLITS = ("train", "validation", "test")
 
 
-def process_shard(job, chunk_cycles, context_cycles, capture_splits):
-    capture_path, shard_index, first = job
-    path = Path(capture_path)
-    total = Capture(path).root[f"shard_{shard_index:02d}"]["func_exit_sample"].shape[0]
+LABELS = ("id", "chunk", "project", "instructions", "capture_split")
+
+
+def yield_records(jobs, capture_splits, chunk_cycles, context_cycles, kept=None):
+    """The rows of kept (chunks per function id), or without it only the LABELS of all rows, which needs no traces."""
     worker = mp.current_process()._identity[0] if mp.current_process()._identity else 1
-    records = tqdm(
-        read_shard(capture_path, shard_index, first),
-        total=total,
-        desc=f"{path.name} shard_{shard_index:02d}",
-        unit="fn",
-        position=worker,
-        leave=False,
-    )
-    name = capture_splits[capture_path]
-    rows = []
-    for record in records:
-        for row in process_record(record, chunk_cycles, context_cycles, random_offset=name == "train"):
-            row["capture_split"] = name
-            rows.append(row)
-    return rows
-
-
-def yield_records(capture_paths, capture_splits, chunk_cycles, context_cycles, num_proc):
-    jobs = shard_jobs(capture_paths)
-    process = partial(
-        process_shard,
-        chunk_cycles=chunk_cycles,
-        context_cycles=context_cycles,
-        capture_splits=dict(zip(capture_paths, capture_splits)),
-    )
-    with mp.Pool(num_proc) as pool:
-        results = pool.imap(process, jobs)
-        for rows in tqdm(results, total=len(jobs), desc="Process dataset", unit="shard", position=0):
-            yield from rows
+    for capture_path, shard_index, first in jobs:
+        path = Path(capture_path)
+        name = capture_splits[capture_path]
+        records = tqdm(
+            read_shard(capture_path, shard_index, first, traces=kept is not None),
+            total=Capture(path).root[f"shard_{shard_index:02d}"]["func_exit_sample"].shape[0],
+            desc=f"{path.name} shard_{shard_index:02d}",
+            unit="fn",
+            position=worker,
+            leave=False,
+        )
+        for record in records:
+            for row in process_record(record, chunk_cycles, context_cycles, random_offset=name == "train"):
+                row["capture_split"] = name
+                if kept is None:
+                    yield {key: row[key] for key in LABELS}
+                elif row["chunk"] in kept[row["id"]]:
+                    yield row
 
 
 def find_captures(path: Path):
@@ -224,7 +213,7 @@ def check_options(train_path, validation_path, validation_projects_path, test_pr
 @click.option(
     "--num-proc",
     type=int,
-    default=None,
+    default=mp.cpu_count(),
     help="Processes reading the capture shards in parallel. Default: all cores.",
 )
 def main(
@@ -237,7 +226,7 @@ def main(
     chunk_cycles: int,
     context_cycles: int,
     max_count: int|None,
-    num_proc: int|None,
+    num_proc: int,
 ):
     if output_path.exists():
         raise click.ClickException(f"{output_path} already exists")
@@ -254,18 +243,16 @@ def main(
     for name in names:
         click.echo(f"{len(captures[name])} {name} capture(s)", err=True)
 
-    attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
+    # First only the labels, to choose the rows before any trace is written
+    options = {
+        "jobs": shard_jobs(capture_paths),
+        "capture_splits": dict(zip(map(str, capture_paths), capture_splits)),
+        "chunk_cycles": chunk_cycles,
+        "context_cycles": context_cycles,
+    }
+    num_proc = min(num_proc, len(options["jobs"]))
     dataset = Dataset.from_generator(
-        yield_records,
-        gen_kwargs={
-            "capture_paths": tuple(map(str, capture_paths)),
-            "capture_splits": capture_splits,
-            "chunk_cycles": chunk_cycles,
-            "context_cycles": context_cycles,
-            "num_proc": num_proc,
-        },
-        fingerprint=uuid.uuid4().hex,
-        info=DatasetInfo(description=json.dumps(attrs[0] if len(attrs) == 1 else attrs)),
+        yield_records, gen_kwargs=options, num_proc=num_proc, fingerprint=uuid.uuid4().hex
     )
     click.echo(f"{len(dataset)} records from {len(capture_paths)} capture(s)", err=True)
 
@@ -280,6 +267,19 @@ def main(
         dataset = deduplicate(dataset, max_count, names)
         click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences per split", err=True)
         warn_lost(dataset, listed, "after deduplication")
+
+    kept = collections.defaultdict(set)
+    for index, number in zip(dataset["id"], dataset["chunk"]):
+        kept[index].add(number)
+
+    attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
+    dataset = Dataset.from_generator(
+        yield_records,
+        gen_kwargs={**options, "kept": kept},
+        num_proc=num_proc,
+        fingerprint=uuid.uuid4().hex,
+        info=DatasetInfo(description=json.dumps(attrs[0] if len(attrs) == 1 else attrs)),
+    )
 
     splits = split(dataset, names)
     splits = splits.rename_column("project", "group")
