@@ -11,9 +11,8 @@ Function n of the capture (counted from 1) is function (n - 1) % shard_size of s
     func_exit_sample      where its window ends, relative to its start
     func_pulse_cycles     the trigger pulse's length in device cycles
     instr_offsets         CSR index: function i's instructions are instr_*[instr_offsets[i]:instr_offsets[i + 1]]
-    instr_opcode, instr_size, instr_sample, instr_cycle, instr_blob_off   per executed instruction: its encoding, its
-                          length in bytes, the sample it starts at (relative to the function's start), the device cycle
-                          it starts at (relative to the trigger edge) and its address
+    instr_opcode, instr_size, instr_sample, instr_blob_off   per executed instruction: its encoding, its length in
+                          bytes, the sample it starts at (relative to the function's start) and its address
 """
 
 from dataclasses import dataclass
@@ -35,7 +34,6 @@ class Recording:
     opcodes: list[int]
     sizes: list[int]
     starts: list[int]
-    cycles: list[int]
     addresses: list[int]
     pulse_cycles: int
 
@@ -54,7 +52,6 @@ class Shard:
         self.instr_opcode = group["instr_opcode"][:]
         self.instr_size = group["instr_size"][:]
         self.instr_sample = group["instr_sample"][:]
-        self.instr_cycle = group["instr_cycle"][:]
         self.instr_blob_off = group["instr_blob_off"][:]
 
     def __len__(self):
@@ -96,13 +93,12 @@ class Capture:
         for s in range(self.num_shards):
             yield from self.recordings(s)
 
-    def recordings(self, shard_index, traces=True):
-        """The recordings of one shard, in order, with empty trace and std without traces."""
+    def recordings(self, shard_index):
+        """The recordings of one shard, in order."""
         shard = Shard(self.root[f"shard_{shard_index:02d}"])
         for i in range(len(shard)):
             begin = int(shard.func_offsets[i])
-            lo = begin + self._rise
-            hi = begin + int(shard.func_exit_sample[i]) if traces else lo
+            lo, hi = begin + self._rise, begin + int(shard.func_exit_sample[i])
             first, last = shard.instr_offsets[i], shard.instr_offsets[i + 1]
             yield Recording(
                 number=shard_index * self.shard_size + i + 1,
@@ -111,7 +107,6 @@ class Capture:
                 opcodes=shard.instr_opcode[first:last].tolist(),
                 sizes=shard.instr_size[first:last].tolist(),
                 starts=(shard.instr_sample[first:last] - self._rise).tolist(),
-                cycles=shard.instr_cycle[first:last].tolist(),
                 addresses=shard.instr_blob_off[first:last].astype(np.int64).tolist(),
                 pulse_cycles=int(shard.func_pulse_cycles[i]),
             )

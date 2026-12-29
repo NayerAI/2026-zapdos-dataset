@@ -2,7 +2,6 @@
 
 import bisect
 import json
-import math
 import random
 import re
 from functools import lru_cache
@@ -16,6 +15,7 @@ from zapdos_dataset.capture import Capture
 
 KEYS = ("digest", "project", "path", "name", "sample", "instructions")
 RECORDS = "samples.jsonl"
+SAMPLES_PER_CYCLE = 125
 
 
 def read_jsonl(path):
@@ -66,12 +66,12 @@ def shard_jobs(capture_paths):
     return jobs
 
 
-def read_shard(capture_path, shard_index, first, traces=True):
-    """One record per function of one shard, with empty traces without traces."""
+def read_shard(capture_path, shard_index, first):
+    """One record per function of one shard."""
     path = Path(capture_path)
     capture = Capture(path)
     lines = read_lines(str(path / RECORDS))
-    for recording in capture.recordings(shard_index, traces):
+    for recording in capture.recordings(shard_index):
         line = lines[recording.number - 1]
         yield {
             "id": first + recording.number - 1,
@@ -87,7 +87,6 @@ def read_shard(capture_path, shard_index, first, traces=True):
             "sizes": recording.sizes,
             "addresses": recording.addresses,
             "starts": recording.starts,
-            "cycles": recording.cycles,
         }
 
 
@@ -132,7 +131,6 @@ def crop(record):
     record = dict(record)
     addresses = record.pop("addresses")
     starts = record.pop("starts")
-    cycles = record.pop("cycles")
     span = crop_instructions(record["instructions"], addresses)
     if span is None:
         return None
@@ -142,8 +140,6 @@ def crop(record):
     hi = starts[b]
     record["instructions"] = record["instructions"][a:b]
     record["timestamps"] = [start - lo for start in starts[a:b]]
-    record["cycles"] = [cycle - cycles[a] for cycle in cycles[a:b]]
-    record["num_cycles"] = cycles[b] - cycles[a]
     record["trace"] = record["trace"][lo:hi]
     record["std"] = record["std"][lo:hi]
     record["num_samples"] = hi - lo
@@ -151,46 +147,48 @@ def crop(record):
     return record
 
 
-def chunk(record, chunk_cycles, context_cycles, random_offset):
-    """Cut every chunk_cycles cycles, with context_cycles more on both sides of the trace (zeros outside the function).
+def find_cycle_start(trace):
+    """Return the sample at which the first full cycle starts, the lowest point of the average cycle."""
+    num_cycles = len(trace) // SAMPLES_PER_CYCLE
+    cycles = trace[:num_cycles * SAMPLES_PER_CYCLE].reshape(num_cycles, SAMPLES_PER_CYCLE)
+    return int(cycles.mean(axis=0).argmin())
 
-    An instruction belongs to the chunk in which it starts, wherever the cuts fall. With random_offset, the first chunk
-    starts up to chunk_cycles - 1 cycles before the function."""
-    record = dict(record)
-    cycles = record.pop("cycles")
-    num_cycles = record.pop("num_cycles")
-    size = chunk_cycles or num_cycles
-    start = -random.Random(record["id"]).randrange(size) if random_offset and chunk_cycles else 0
 
-    samples_per_cycle = record["num_samples"] / num_cycles
-    context = round(context_cycles * samples_per_cycle)
-    padding = context + math.ceil(size * samples_per_cycle)
+def chunk(record, chunk_size, context, random_start):
+    """Cut the trace into chunks at cycle starts, then add the instructions that start in each chunk."""
+    timestamps = record["timestamps"]
+    padding = chunk_size + context
     trace = np.pad(record["trace"], padding)
     std = np.pad(record["std"], padding)
-    for k, cycle in enumerate(range(start, num_cycles, size)):
-        lo = round(cycle * samples_per_cycle)
-        hi = round((cycle + size) * samples_per_cycle)
-        first = bisect.bisect_left(cycles, cycle)
-        last = bisect.bisect_left(cycles, cycle + size)
-        window = slice(padding + lo - context, padding + hi + context)
+
+    start = find_cycle_start(record["trace"]) - SAMPLES_PER_CYCLE
+    end = start + record["num_samples"]
+    if random_start:
+        start -= random.Random(record["id"]).randrange(0, chunk_size, SAMPLES_PER_CYCLE)
+
+    for k, lo in enumerate(range(start, end, chunk_size)):
+        hi = lo + chunk_size
+        first = bisect.bisect_left(timestamps, lo)
+        last = bisect.bisect_left(timestamps, hi)
+        window = slice(lo - context + padding, hi + context + padding)
         yield {
             **record,
             "trace": trace[window],
             "std": std[window],
-            "num_samples": hi - lo,
+            "num_samples": chunk_size,
             "instructions": record["instructions"][first:last],
-            "timestamps": [t - lo for t in record["timestamps"][first:last]],
+            "timestamps": [t - lo for t in timestamps[first:last]],
             "chunk": k,
             "offset": lo,
         }
 
 
-def process_record(record, chunk_cycles, context_cycles, random_offset):
+def process_record(record, chunk_size, context, random_start):
     """All steps for one record: the rows it becomes (none if the function was inlined)."""
     record = disassemble(record)
     record = crop(record)
     if record is None:
         return
 
-    chunks = chunk(record, chunk_cycles, context_cycles, random_offset)
+    chunks = chunk(record, chunk_size, context, random_start)
     yield from chunks
