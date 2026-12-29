@@ -15,6 +15,7 @@ Function n of the capture (counted from 1) is function (n - 1) % shard_size of s
                           bytes, the sample it starts at (relative to the function's start) and its address
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -38,13 +39,30 @@ class Recording:
     pulse_cycles: int
 
 
+class TraceReader:
+    """Reads slices of a zarr array and keeps the last blocks, so consecutive functions do not decompress them again."""
+
+    def __init__(self, array):
+        self.array = array
+        self.start = 0
+        self.samples = array[:0]
+
+    def read(self, lo, hi):
+        if lo < self.start or hi > self.start + len(self.samples):
+            size = self.array.chunks[0]
+            self.start = lo // size * size
+            self.samples = self.array[self.start:math.ceil(hi / size) * size]
+
+        return self.samples[lo - self.start:hi - self.start]
+
+
 class Shard:
     """A shard's index arrays, each read from zarr once: they are stored as one chunk each, so slicing them function by
-    function would decompress the whole array every time. The traces stay on disk and are read per function."""
+    function would decompress the whole array every time. The traces stay on disk and are read block by block."""
 
     def __init__(self, group):
-        self.traces = group["traces"]
-        self.traces_std = group["traces_std"]
+        self.traces = TraceReader(group["traces"])
+        self.traces_std = TraceReader(group["traces_std"])
         self.func_offsets = group["func_offsets"][:]
         self.func_exit_sample = group["func_exit_sample"][:]
         self.func_pulse_cycles = group["func_pulse_cycles"][:]
@@ -102,8 +120,8 @@ class Capture:
             first, last = shard.instr_offsets[i], shard.instr_offsets[i + 1]
             yield Recording(
                 number=shard_index * self.shard_size + i + 1,
-                trace=self.volts(shard.traces[lo:hi]),
-                std=(shard.traces_std[lo:hi].astype(np.float64) * self._volts_per_count).astype(np.float32),
+                trace=self.volts(shard.traces.read(lo, hi)),
+                std=(shard.traces_std.read(lo, hi).astype(np.float64) * self._volts_per_count).astype(np.float32),
                 opcodes=shard.instr_opcode[first:last].tolist(),
                 sizes=shard.instr_size[first:last].tolist(),
                 starts=(shard.instr_sample[first:last] - self._rise).tolist(),
