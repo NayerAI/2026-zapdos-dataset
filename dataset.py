@@ -31,7 +31,7 @@ def deduplicate_chunks(keys, max_count, seed=0):
 
 
 def deduplicate(dataset, max_count, names):
-    """Keep at most max_count rows per instruction sequence within each split, so train duplicates never crowd out validation or test rows."""
+    """Keep at most max_count rows per instruction sequence within train and validation, and all test rows."""
     columns = dataset.select_columns(["instructions", "capture_split"])
     keys = {name: [] for name in names}
     indices = {name: [] for name in names}
@@ -44,7 +44,10 @@ def deduplicate(dataset, max_count, names):
 
     kept = []
     for name in names:
-        kept.extend(indices[name][k] for k in deduplicate_chunks(keys[name], max_count))
+        rows = indices[name]
+        if name != "test":
+            rows = [rows[k] for k in deduplicate_chunks(keys[name], max_count)]
+        kept.extend(rows)
 
     return dataset.select(sorted(kept))
 
@@ -222,7 +225,7 @@ def check_options(train_path, validation_path, validation_projects_path, test_pr
     "--max-count",
     type=int,
     default=None,
-    help="Only keep <max-count> duplicates of each instruction sequence.",
+    help="Only keep <max-count> duplicates of each instruction sequence in train and validation.",
 )
 @click.option(
     "--num-proc",
@@ -281,7 +284,7 @@ def main(
 
     if max_count is not None:
         dataset = deduplicate(dataset, max_count, names)
-        click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences per split", err=True)
+        click.echo(f"{len(dataset)} records after keeping at most {max_count} duplicate instruction sequences in train and validation", err=True)
         warn_lost(dataset, listed, "after deduplication")
 
     attrs = [Capture(capture_path).attrs for capture_path in capture_paths]
